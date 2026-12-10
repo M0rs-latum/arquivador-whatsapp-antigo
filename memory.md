@@ -18,6 +18,7 @@ O projeto ativo é o visualizador local em `web-apps/whatsapp-viewer`. Ele consu
 - Telefones são mostrados junto aos nomes; JIDs `@lid` são resolvidos pela tabela `jid_map` quando possível.
 - O painel de contato mostra miniatura histórica disponível, telefone, JID, mídias e grupos em comum.
 - Imagens das mensagens e do painel de contato abrem em visualizador local de tela cheia por clique ou toque.
+- Busca (plano 0011): consulta FTS5 montada com termos citados (prefixo, "frase", -exclusão), snippet escapado no servidor, filtros de remetente/período/ordem e abertura do resultado no contexto. Legendas, transcrições e nomes de documentos são indexados; `INDEX_VERSION` recria índices antigos automaticamente.
 - Planos e status: consulte `plan/`. Especificações: consulte `specs/`. Instruções aos agentes: consulte `CLAUDE.md`.
 - O histórico Git foi sanitizado para remover caminhos, estatísticas e metadados pessoais. O repositório público `erocha/whatsapp-mon-public` usa AGPL-3.0 e recebe apenas arquivos genéricos; configurações locais permanecem ignoradas.
 

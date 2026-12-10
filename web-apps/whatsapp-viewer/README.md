@@ -58,7 +58,10 @@ mudar, execute `setup-https.ps1` novamente e use o novo certificado.
 - Importe um `.vcf` pelo botão de configurações.
 - Defina apelidos no painel de detalhes de uma conversa.
 - Precedência: apelido → VCF → banco → telefone/JID.
-- Pressione `/` para pesquisar mensagens. A pesquisa requer `build-index.ps1`.
+- Pressione `/` ou o botão ⌕ para pesquisar mensagens. A pesquisa requer `build-index.ps1`.
+- Palavras funcionam como prefixo (`process` acha `processo`); use `"aspas"` para frase exata e `-palavra` para excluir.
+- Filtre por remetente (`Você` para as suas), período e ordem. Clique num resultado para abrir a conversa naquele ponto.
+- Legendas de fotos, transcrições de áudio e nomes de documentos também são pesquisáveis.
 
 ## Privacidade
 

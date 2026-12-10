@@ -12,6 +12,8 @@
 *.csv
 config.toml
 config.local.psd1
+.env*
+!.env.example
 
 # Dados locais do WhatsApp
 Media/

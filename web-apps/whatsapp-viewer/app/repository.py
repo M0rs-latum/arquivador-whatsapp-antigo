@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -97,41 +99,38 @@ def chat_detail(settings: Settings, chat_id: int) -> dict[str, Any] | None:
     return result
 
 
-def messages(settings: Settings, chat_id: int, before: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
-    params: list[Any] = [chat_id]
-    cursor = ""
-    if before:
-        cursor = "AND m.sort_id < ?"
-        params.append(before)
-    params.append(min(limit, 200))
-    sql = f"""
-        SELECT m._id message_id,m.sort_id,m.from_me,m.timestamp,m.message_type,m.text_data,m.status,m.starred,
-               sj.raw_string sender_jid,mm.mime_type,mm.file_path,mm.media_name,mm.media_caption,mm.media_duration,
-               mm.width,mm.height,mm.raw_transcription_text,
-               mq.text_data quoted_text,mq.from_me quoted_from_me
-        FROM message m
-        LEFT JOIN jid sj ON sj._id=m.sender_jid_row_id
-        LEFT JOIN message_media mm ON mm.message_row_id=m._id
-        LEFT JOIN message_quoted mq ON mq.message_row_id=m._id
-        WHERE m.chat_row_id=? {cursor}
-        ORDER BY m.sort_id DESC LIMIT ?
-    """
-    with readonly(settings.msgstore) as db:
-        rows = [dict(row) for row in db.execute(sql, params)]
-        ids = [row["message_id"] for row in rows]
-        reactions: dict[int, list[dict[str, Any]]] = {}
-        if ids:
-            for start in range(0, len(ids), 800):
-                chunk = ids[start:start + 800]
-                marks = ",".join("?" for _ in chunk)
-                reaction_sql = f"""SELECT a.parent_message_row_id message_id,r.reaction,j.raw_string sender_jid
-                    FROM message_add_on a JOIN message_add_on_reaction r ON r.message_add_on_row_id=a._id
-                    LEFT JOIN jid j ON j._id=a.sender_jid_row_id WHERE a.parent_message_row_id IN ({marks})"""
-                for reaction in db.execute(reaction_sql, chunk):
-                    reactions.setdefault(reaction["message_id"], []).append(dict(reaction))
+_MESSAGE_SELECT = """
+    SELECT m._id message_id,m.sort_id,m.from_me,m.timestamp,m.message_type,m.text_data,m.status,m.starred,
+           sj.raw_string sender_jid,mm.mime_type,mm.file_path,mm.media_name,mm.media_caption,mm.media_duration,
+           mm.width,mm.height,mm.raw_transcription_text,
+           mq.text_data quoted_text,mq.from_me quoted_from_me
+    FROM message m
+    LEFT JOIN jid sj ON sj._id=m.sender_jid_row_id
+    LEFT JOIN message_media mm ON mm.message_row_id=m._id
+    LEFT JOIN message_quoted mq ON mq.message_row_id=m._id
+"""
+
+
+def _fetch_messages(db: sqlite3.Connection, chat_id: int, condition: str, params: list[Any], order: str, limit: int) -> list[dict[str, Any]]:
+    sql = f"{_MESSAGE_SELECT} WHERE m.chat_row_id=? {condition} ORDER BY m.sort_id {order} LIMIT ?"
+    return [dict(row) for row in db.execute(sql, [chat_id, *params, limit])]
+
+
+def _decorate_messages(settings: Settings, db: sqlite3.Connection, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ids = [row["message_id"] for row in rows]
+    reactions: dict[int, list[dict[str, Any]]] = {}
+    for start in range(0, len(ids), 800):
+        chunk = ids[start:start + 800]
+        marks = ",".join("?" for _ in chunk)
+        reaction_sql = f"""SELECT a.parent_message_row_id message_id,r.reaction,j.raw_string sender_jid
+            FROM message_add_on a JOIN message_add_on_reaction r ON r.message_add_on_row_id=a._id
+            LEFT JOIN jid j ON j._id=a.sender_jid_row_id WHERE a.parent_message_row_id IN ({marks})"""
+        for reaction in db.execute(reaction_sql, chunk):
+            reactions.setdefault(reaction["message_id"], []).append(dict(reaction))
     sender_jids = [str(row.get("sender_jid") or "") for row in rows]
     names = name_map(settings, sender_jids)
     phones = _phone_map(settings, sender_jids)
+    media_root = settings.media.resolve()
     for row in rows:
         sender_jid = str(row.get("sender_jid") or "")
         row["sender_phone"] = phones.get(sender_jid)
@@ -139,17 +138,50 @@ def messages(settings: Settings, chat_id: int, before: int | None = None, limit:
         row["sender_name"] = display_name(base_name, row["sender_phone"])
         row["reactions"] = reactions.get(row["message_id"], [])
         if row.get("file_path"):
-            relative = media_relative_path(row["file_path"])
-            candidate = (settings.media / relative).resolve()
+            candidate = (settings.media / media_relative_path(row["file_path"])).resolve()
             try:
-                candidate.relative_to(settings.media.resolve())
+                candidate.relative_to(media_root)
                 row["media_available"] = candidate.is_file()
             except ValueError:
                 row["media_available"] = False
             if not row["media_available"]:
                 row["file_path"] = None
-    rows.reverse()
     return rows
+
+
+def messages(settings: Settings, chat_id: int, before: int | None = None, limit: int = 100, after: int | None = None) -> list[dict[str, Any]]:
+    """Messages of a chat in chronological order.
+
+    ``before`` pages towards older messages, ``after`` towards newer ones (both are ``sort_id`` cursors).
+    """
+    limit = max(1, min(limit, 200))
+    with readonly(settings.msgstore) as db:
+        if after is not None:
+            rows = _fetch_messages(db, chat_id, "AND m.sort_id > ?", [after], "ASC", limit)
+        else:
+            condition, params = ("AND m.sort_id < ?", [before]) if before else ("", [])
+            rows = _fetch_messages(db, chat_id, condition, params, "DESC", limit)
+            rows.reverse()
+        return _decorate_messages(settings, db, rows)
+
+
+def messages_around(settings: Settings, chat_id: int, message_id: int, limit: int = 60) -> dict[str, Any] | None:
+    """A window of messages centred on ``message_id``, used to open a search result in context."""
+    half = max(1, min(limit, 200) // 2)
+    with readonly(settings.msgstore) as db:
+        target = db.execute("SELECT sort_id FROM message WHERE _id=? AND chat_row_id=?", (message_id, chat_id)).fetchone()
+        if not target:
+            return None
+        older = _fetch_messages(db, chat_id, "AND m.sort_id <= ?", [target[0]], "DESC", half + 1)
+        newer = _fetch_messages(db, chat_id, "AND m.sort_id > ?", [target[0]], "ASC", half + 1)
+        has_older, has_newer = len(older) > half, len(newer) > half
+        rows = list(reversed(older[:half])) + newer[:half]
+        return {
+            "messages": _decorate_messages(settings, db, rows),
+            "has_older": has_older,
+            "has_newer": has_newer,
+            "target_id": message_id,
+        }
 
 
 def participants(settings: Settings, chat_id: int) -> list[dict[str, Any]]:
@@ -177,21 +209,85 @@ def calls(settings: Settings, limit: int = 100, offset: int = 0) -> list[dict[st
     return _decorate_names(settings, rows)
 
 
-def search(settings: Settings, query: str, chat_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
-    if not query.strip():
+_TOKEN = re.compile(r'(-?)"([^"]*)"?|(\S+)')
+_MARK_OPEN, _MARK_CLOSE = "\x02", "\x03"
+
+
+def _fts_phrase(text: str, prefix: bool) -> str | None:
+    text = " ".join(text.replace('"', " ").split())
+    if not text:
+        return None
+    return f'"{text}"' + ("*" if prefix else "")
+
+
+def build_match_query(query: str, sender: str = "") -> str | None:
+    """Turn what the user typed into a safe FTS5 expression.
+
+    Every word is quoted, so characters such as ``-``, ``:``, ``(`` or words like ``AND`` never reach the FTS5
+    parser as syntax. Single words match as prefixes (``process`` finds ``processo``); ``"quoted text"`` is an exact
+    phrase; a leading ``-`` excludes a word or phrase. Text is matched in the message body only; ``sender``
+    restricts the sender name.
+    """
+    include: list[str] = []
+    exclude: list[str] = []
+    for match in _TOKEN.finditer(query or ""):
+        negated, quoted, word = match.group(1), match.group(2), match.group(3)
+        if quoted is not None:
+            phrase = _fts_phrase(quoted, prefix=False)
+            target = exclude if negated else include
+        else:
+            target = include
+            if word.startswith("-") and len(word) > 1:
+                word, target = word[1:], exclude
+            phrase = _fts_phrase(word, prefix=True)
+        if phrase:
+            target.append(phrase)
+    parts: list[str] = []
+    if include:
+        parts.append("body : (" + " AND ".join(include) + ")")
+    sender_terms = [p for p in (_fts_phrase(w, prefix=True) for w in (sender or "").split()) if p]
+    if sender_terms:
+        parts.append("sender_name : (" + " AND ".join(sender_terms) + ")")
+    if not parts:
+        return None
+    expression = " AND ".join(parts)
+    for phrase in exclude:
+        expression = f"({expression}) NOT body : {phrase}"
+    return expression
+
+
+def _safe_snippet(raw: str | None) -> str:
+    """HTML-escape a snippet and only then turn the FTS markers into <mark> tags."""
+    text = html.escape(raw or "", quote=True)
+    return text.replace(_MARK_OPEN, "<mark>").replace(_MARK_CLOSE, "</mark>")
+
+
+def search(settings: Settings, query: str, chat_id: int | None = None, limit: int = 100, *,
+           sender: str = "", since: int | None = None, until: int | None = None,
+           order: str = "relevance", offset: int = 0) -> list[dict[str, Any]]:
+    expression = build_match_query(query, sender)
+    if not expression:
         return []
-    clause = "message_fts MATCH ?"
-    params: list[Any] = [query.replace('"', '""')]
+    clauses = ["message_fts MATCH ?"]
+    params: list[Any] = [expression]
     if chat_id is not None:
-        clause += " AND chat_id=?"
+        clauses.append("chat_id=?")
         params.append(chat_id)
-    params.append(min(limit, 200))
+    if since is not None:
+        clauses.append("timestamp>=?")
+        params.append(since)
+    if until is not None:
+        clauses.append("timestamp<?")
+        params.append(until)
+    order_sql = {"recent": "timestamp DESC", "oldest": "timestamp ASC"}.get(order, "rank")
+    params.extend([max(1, min(limit, 200)), max(offset, 0)])
+    sql = f"""SELECT message_id,chat_id,jid,chat_name,sender_name,
+              snippet(message_fts,0,'{_MARK_OPEN}','{_MARK_CLOSE}','…',24) snippet,timestamp
+              FROM message_fts WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"""
     with viewer(settings) as db:
-        rows = [dict(row) for row in db.execute(
-            f"""SELECT message_id,chat_id,jid,chat_name,sender_name,
-                snippet(message_fts,0,'<mark>','</mark>','…',24) snippet,timestamp
-                FROM message_fts WHERE {clause} ORDER BY rank LIMIT ?""", params
-        )]
+        rows = [dict(row) for row in db.execute(sql, params)]
+    for row in rows:
+        row["snippet"] = _safe_snippet(row["snippet"])
     return rows
 
 

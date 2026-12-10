@@ -28,6 +28,6 @@ Este repositório contém um visualizador local de backup do WhatsApp. A impleme
 ## Estado conhecido
 
 - Aplicação, índice FTS5, HTTPS, autenticação e importação VCF estão implementados.
-- Cinco testes automatizados passam.
+- 33 testes automatizados passam (`tests/test_search.py` usa um msgstore sintético).
 - Há registros de mídia sem arquivo físico no backup.
 - A arquitetura antiga Baileys/Google Sheets foi abandonada e existe apenas como histórico.

@@ -8,7 +8,7 @@ from pathlib import Path
 import vobject
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -17,7 +17,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from .config import ROOT, load_settings
 from .repository import (calls, chat_detail, chats, contact_photo, contact_profile,
                          contact_profile_for_chat, contact_profile_for_message,
-                         export_contacts_vcf, media_path, messages, participants, search)
+                         export_contacts_vcf, media_path, messages, messages_around, participants, search)
 from .storage import initialize, normalize_phone, parse_contacts_csv, readonly, setting_get, setting_set, viewer
 
 
@@ -116,9 +116,18 @@ def api_chat(request: Request, chat_id: int):
 
 
 @app.get("/api/chats/{chat_id}/messages")
-def api_messages(request: Request, chat_id: int, before: int | None = None, limit: int = 100):
+def api_messages(request: Request, chat_id: int, before: int | None = None, after: int | None = None, limit: int = 100):
     require_auth(request)
-    return messages(settings, chat_id, before, limit)
+    return messages(settings, chat_id, before, limit, after=after)
+
+
+@app.get("/api/chats/{chat_id}/messages/around")
+def api_messages_around(request: Request, chat_id: int, message_id: int, limit: int = 60):
+    require_auth(request)
+    result = messages_around(settings, chat_id, message_id, limit)
+    if not result:
+        raise HTTPException(404, "Mensagem não encontrada nesta conversa")
+    return result
 
 
 @app.get("/api/chats/{chat_id}/participants")
@@ -134,10 +143,14 @@ def api_calls(request: Request, limit: int = 100, offset: int = 0):
 
 
 @app.get("/api/search")
-def api_search(request: Request, q: str = Query(min_length=1), chat_id: int | None = None, limit: int = 100):
+def api_search(request: Request, q: str = "", chat_id: int | None = None, limit: int = 100,
+               sender: str = "", since: int | None = None, until: int | None = None,
+               order: str = "relevance", offset: int = 0):
     require_auth(request)
+    if not q.strip() and not sender.strip():
+        raise HTTPException(400, "Informe um termo ou um remetente")
     try:
-        return search(settings, q, chat_id, limit)
+        return search(settings, q, chat_id, limit, sender=sender, since=since, until=until, order=order, offset=offset)
     except Exception as exc:
         if "fts5" in str(exc).lower() or "syntax" in str(exc).lower():
             raise HTTPException(400, "Consulta de pesquisa inválida") from exc
