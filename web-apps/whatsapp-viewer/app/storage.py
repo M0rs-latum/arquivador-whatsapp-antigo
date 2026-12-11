@@ -88,6 +88,74 @@ def normalize_phone(value: str) -> str:
     return re.sub(r"\D", "", value)
 
 
+def phone_candidates(value: str) -> list[str]:
+    """Plausible WhatsApp numbers for a phone typed in an address book.
+
+    Adds Brazil's 55 when the area code is present without it and tries the
+    mobile number with and without the ninth digit, as WhatsApp keeps either.
+    """
+    raw = value.strip()
+    international = raw.startswith("+") or normalize_phone(raw).startswith("00")
+    digits = normalize_phone(raw).lstrip("0")
+    if not international and len(digits) in (10, 11):
+        digits = "55" + digits
+    candidates = [digits] if digits else []
+    if digits.startswith("55"):
+        local = digits[4:]
+        if len(digits) == 13 and local.startswith("9"):
+            candidates.append(digits[:4] + local[1:])
+        elif len(digits) == 12 and local[:1] in "6789":
+            candidates.append(digits[:4] + "9" + local)
+    return candidates
+
+
+def _unfold_quoted_printable(text: str) -> str:
+    """Decode vCard 2.1 QUOTED-PRINTABLE properties, which vobject cannot read."""
+    import quopri
+
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        head, sep, value = line.partition(":")
+        if sep and "QUOTED-PRINTABLE" in head.upper():
+            while value.endswith("=") and index + 1 < len(lines):
+                index += 1
+                value = value[:-1] + lines[index].lstrip()
+            params = head.split(";")
+            charset = next((p.split("=", 1)[1] for p in params if p.upper().startswith("CHARSET=")), "utf-8")
+            try:
+                decoded = quopri.decodestring(value.encode("ascii", "replace")).decode(charset, "replace")
+            except LookupError:
+                decoded = quopri.decodestring(value.encode("ascii", "replace")).decode("utf-8", "replace")
+            kept = [p for p in params if not p.upper().startswith(("ENCODING=", "CHARSET=")) and p.upper() != "QUOTED-PRINTABLE"]
+            decoded = decoded.replace("\r\n", "\\n").replace("\n", "\\n")
+            line = ";".join(kept) + ":" + decoded
+        out.append(line)
+        index += 1
+    return "\r\n".join(out)
+
+
+def parse_vcf(text: str) -> list[tuple[str, list[str]]]:
+    """Return (name, phones) for each card with a name and at least one phone."""
+    import vobject
+
+    contacts: list[tuple[str, list[str]]] = []
+    for card in vobject.readComponents(_unfold_quoted_printable(text), ignoreUnreadable=True):
+        if not hasattr(card, "contents"):
+            continue
+        fn = card.contents.get("fn")
+        name = str(fn[0].value).strip() if fn else ""
+        if not name and card.contents.get("n"):
+            n = card.contents["n"][0].value
+            name = " ".join(part for part in (getattr(n, "given", ""), getattr(n, "family", "")) if part).strip()
+        phones = [str(tel.value) for tel in card.contents.get("tel", []) if normalize_phone(str(tel.value))]
+        if name and phones:
+            contacts.append((name, phones))
+    return contacts
+
+
 def fallback_name(jid: str | None) -> str:
     if not jid:
         return "Desconhecido"

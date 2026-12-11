@@ -10,7 +10,7 @@ O projeto ativo é o visualizador local em `web-apps/whatsapp-viewer`. Ele consu
 - A integridade do `msgstore.db` deve ser validada antes e depois de operações de alto risco.
 - HTTPS gerado com mkcert para localhost, hostname e IP local.
 - A LAN é opt-in e a regra de firewall é limitada ao perfil Privado e `LocalSubnet`.
-- Importação de contatos VCF e apelidos estão disponíveis nas configurações.
+- Importação de contatos VCF e apelidos estão disponíveis nas configurações. O VCF aceita vCard 2.1 do Android (quoted-printable), tenta o número com/sem 55 e com/sem 9º dígito contra os JIDs do backup e associa `@lid` via `jid_map`.
 - Exportação complementar gera vCard 3.0 apenas para JIDs que revelam telefone; `@lid` sem telefone associado é excluído.
 - O importador CSV aceita `Phone;Name;PushName;ShortName;IsBusiness`, usa `;`, guarda metadados no banco auxiliar e associa telefones a `@lid` por `jid_map`.
 - Caminhos de mídia `Media/...` foram corrigidos. Alguns registros não possuem arquivo físico no backup.
@@ -18,6 +18,8 @@ O projeto ativo é o visualizador local em `web-apps/whatsapp-viewer`. Ele consu
 - Telefones são mostrados junto aos nomes; JIDs `@lid` são resolvidos pela tabela `jid_map` quando possível.
 - O painel de contato mostra miniatura histórica disponível, telefone, JID, mídias e grupos em comum.
 - Imagens das mensagens e do painel de contato abrem em visualizador local de tela cheia por clique ou toque.
+- Senha opcional só no próprio PC: `require_password = false` no `config.toml` libera requisições de loopback com Host `localhost`/`127.0.0.1`; LAN e Host externo continuam exigindo senha (teste `test_password_bypass_only_for_loopback_requests`).
+- Filtro de conversas: casa título, JID, nomes importados/apelidos (inclusive via `@lid` em `jid_map`) e números digitados com formatação, com/sem 9º dígito.
 - Busca (plano 0011): consulta FTS5 montada com termos citados (prefixo, "frase", -exclusão), snippet escapado no servidor, filtros de remetente/período/ordem e abertura do resultado no contexto. Legendas, transcrições e nomes de documentos são indexados; `INDEX_VERSION` recria índices antigos automaticamente.
 - Planos e status: consulte `plan/`. Especificações: consulte `specs/`. Instruções aos agentes: consulte `CLAUDE.md`.
 - O histórico Git foi sanitizado para remover caminhos, estatísticas e metadados pessoais. O repositório público `erocha/whatsapp-mon-public` usa AGPL-3.0 e recebe apenas arquivos genéricos; configurações locais permanecem ignoradas.

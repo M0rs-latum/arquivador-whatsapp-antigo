@@ -69,3 +69,51 @@ def test_image_viewer_supports_click_and_escape():
     javascript = (Path(__file__).parents[1] / "app/static/image-viewer.js").read_text(encoding="utf-8")
     assert ".message .media-card img" in javascript
     assert 'imageViewer.addEventListener("cancel"' in javascript
+
+
+def test_password_bypass_only_for_loopback_requests():
+    from app.config import is_local_request
+    assert is_local_request("127.0.0.1", "localhost:8765")
+    assert is_local_request("127.0.0.1", "127.0.0.1:8765")
+    assert is_local_request("::1", "[::1]:8765")
+    # LAN client is never exempt
+    assert not is_local_request("192.168.0.10", "localhost:8765")
+    # DNS rebinding: loopback client but foreign Host header
+    assert not is_local_request("127.0.0.1", "evil.example:8765")
+    assert not is_local_request("127.0.0.1", "localhost.evil.example")
+    assert not is_local_request("127.0.0.1", None)
+    assert not is_local_request(None, "localhost")
+
+
+def test_vcf_21_quoted_printable_from_android():
+    from app.storage import parse_vcf
+    text = (
+        "BEGIN:VCARD\r\nVERSION:2.1\r\n"
+        "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;=4A=6F=C3=A3=6F;;;\r\n"
+        "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=4A=6F=C3=A3=6F\r\n"
+        "TEL;CELL:+55 48 99999-0000\r\n"
+        "NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=61=62=63=\r\n=64=65\r\n"
+        "END:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Maria Teste\r\nTEL;TYPE=CELL:(48) 3333-0000\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Sem Telefone\r\nEND:VCARD\r\n"
+    )
+    assert parse_vcf(text) == [("João", ["+55 48 99999-0000"]), ("Maria Teste", ["(48) 3333-0000"])]
+
+
+def test_phone_candidates_add_country_code_and_ninth_digit():
+    from app.storage import phone_candidates
+    assert phone_candidates("(48) 99999-0000") == ["5548999990000", "554899990000"]
+    assert phone_candidates("+55 48 9999-0000") == ["554899990000", "5548999990000"]
+    assert phone_candidates("048 3333-0000") == ["554833330000"]
+    assert phone_candidates("+1 415 555 0000") == ["14155550000"]
+    assert phone_candidates("00 1 415 555 0000") == ["14155550000"]
+
+
+def test_chat_filter_phone_variants():
+    from app.repository import phone_query_variants
+    assert phone_query_variants("9999-0000") == ["99990000"]
+    assert phone_query_variants("48 99999-0000") == ["48999990000", "4899990000"]
+    assert phone_query_variants("+55 (48) 99999-0000") == ["5548999990000", "554899990000"]
+    assert phone_query_variants("0000") == ["0000"]
+    assert phone_query_variants("000") == []
+    assert phone_query_variants("Maria") == []

@@ -4,3 +4,5 @@ media = "D:\\WhatsApp-Backup\\WhatsApp\\Media"
 data_dir = "data"
 host = "127.0.0.1"
 port = 8765
+# false dispensa a senha só em acessos do próprio PC (localhost); a LAN continua pedindo senha.
+require_password = true

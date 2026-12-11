@@ -61,6 +61,36 @@ def _decorate_names(settings: Settings, rows: list[dict[str, Any]], jid_key: str
     return rows
 
 
+def phone_query_variants(query: str) -> list[str]:
+    """Digit strings to look for when the chat filter looks like a phone number.
+
+    WhatsApp may store Brazilian mobiles without the ninth digit, so a typed
+    number with it is also tried without it.
+    """
+    if re.search(r"[^\d\s()+.-]", query):
+        return []
+    digits = re.sub(r"\D", "", query)
+    if len(digits) < 4:
+        return []
+    variants = [digits]
+    ninth = {9: 0, 11: 2, 13: 4}.get(len(digits))
+    if ninth is not None and digits[ninth] == "9":
+        variants.append(digits[:ninth] + digits[ninth + 1:])
+    return variants
+
+
+def _jids_named(settings: Settings, query: str, cap: int = 2000) -> list[str]:
+    """JIDs whose imported or manual name contains the query."""
+    pattern = f"%{query}%"
+    with viewer(settings) as db:
+        rows = db.execute(
+            """SELECT jid FROM imported_contacts WHERE name LIKE ?
+               UNION SELECT jid FROM aliases WHERE name LIKE ? LIMIT ?""",
+            (pattern, pattern, cap),
+        )
+        return [str(row[0]) for row in rows]
+
+
 def chats(settings: Settings, kind: str = "all", query: str = "", limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
     clauses = ["j.raw_string IS NOT NULL", "c.last_message_row_id IS NOT NULL"]
     params: list[Any] = []
@@ -70,9 +100,25 @@ def chats(settings: Settings, kind: str = "all", query: str = "", limit: int = 1
         clauses.append("j.server IN ('s.whatsapp.net','lid')")
     elif kind == "channels":
         clauses.append("j.server='newsletter'")
+    query = query.strip()
     if query:
-        clauses.append("(c.subject LIKE ? OR j.raw_string LIKE ?)")
+        options = ["c.subject LIKE ?", "j.raw_string LIKE ?"]
         params.extend([f"%{query}%", f"%{query}%"])
+        named = _jids_named(settings, query)
+        if named:
+            marks = ",".join("?" for _ in named)
+            # the name may be stored for the phone JID while the chat uses its @lid
+            options.append(f"""(j.raw_string IN ({marks}) OR j._id IN (
+                SELECT jm.lid_row_id FROM jid_map jm JOIN jid p ON p._id=jm.jid_row_id
+                WHERE p.raw_string IN ({marks})))""")
+            params.extend(named + named)
+        for digits in phone_query_variants(query):
+            options.append("""(j.raw_string LIKE ? OR j._id IN (
+                SELECT jm.lid_row_id FROM jid_map jm JOIN jid p ON p._id=jm.jid_row_id
+                WHERE p.raw_string LIKE ?))""")
+            pattern = f"%{digits}%@s.whatsapp.net"
+            params.extend([pattern, pattern])
+        clauses.append("(" + " OR ".join(options) + ")")
     params.extend([min(limit, 200), max(offset, 0)])
     sql = f"""
         SELECT c._id chat_id,j.raw_string jid,c.subject,c.sort_timestamp,c.archived,c.group_member_count,

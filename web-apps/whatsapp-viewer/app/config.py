@@ -18,6 +18,7 @@ class Settings:
     data_dir: Path
     host: str = "127.0.0.1"
     port: int = 8765
+    require_password: bool = True
 
     @property
     def viewer_db(self) -> Path:
@@ -44,7 +45,27 @@ def load_settings() -> Settings:
         data_dir=data_dir,
         host=str(raw.get("host", "127.0.0.1")),
         port=int(raw.get("port", 8765)),
+        require_password=bool(raw.get("require_password", True)),
     )
+
+
+LOOPBACK_CLIENTS = {"127.0.0.1", "::1"}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def is_local_request(client_host: str | None, host_header: str | None) -> bool:
+    """True only for requests from this machine addressed to a loopback name.
+
+    Checking the Host header blocks DNS rebinding from web pages.
+    """
+    if client_host not in LOOPBACK_CLIENTS or not host_header:
+        return False
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        host = host.split("]", 1)[0] + "]"
+    else:
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    return host in LOOPBACK_HOSTS
 
 
 def local_names() -> list[str]:

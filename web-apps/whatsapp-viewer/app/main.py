@@ -14,11 +14,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from .config import ROOT, load_settings
+from .config import ROOT, is_local_request, load_settings
 from .repository import (calls, chat_detail, chats, contact_photo, contact_profile,
                          contact_profile_for_chat, contact_profile_for_message,
                          export_contacts_vcf, media_path, messages, messages_around, participants, search)
-from .storage import initialize, normalize_phone, parse_contacts_csv, readonly, setting_get, setting_set, viewer
+from .storage import initialize, normalize_phone, parse_contacts_csv, parse_vcf, phone_candidates, readonly, setting_get, setting_set, viewer
 
 
 settings = load_settings()
@@ -31,6 +31,10 @@ templates = Jinja2Templates(directory=ROOT / "app" / "templates")
 
 
 def authenticated(request: Request) -> bool:
+    if not settings.require_password:
+        client = request.client.host if request.client else None
+        if is_local_request(client, request.headers.get("host")):
+            return True
     return bool(request.session.get("authenticated"))
 
 
@@ -232,16 +236,58 @@ async def import_vcf(request: Request, file: UploadFile = File(...), csrf_token:
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(413, "VCF maior que 20 MB")
     text = raw.decode("utf-8-sig", errors="replace")
-    records: list[tuple[str, str]] = []
-    for card in vobject.readComponents(text):
-        name = getattr(getattr(card, "fn", None), "value", "").strip()
-        for tel in card.contents.get("tel", []):
-            phone = normalize_phone(str(tel.value))
-            if name and phone:
-                records.extend([(f"{phone}@s.whatsapp.net", name), (f"{phone}@lid", name)])
+    try:
+        cards = parse_vcf(text)
+    except Exception as exc:  # vobject raises several unrelated types
+        raise HTTPException(400, "Não foi possível ler o VCF") from exc
+    if not cards:
+        raise HTTPException(400, "Nenhum contato com nome e telefone encontrado")
+    candidates = {phone for _, phones in cards for tel in phones for phone in phone_candidates(tel)}
+    with readonly(settings.msgstore) as source:
+        known = known_phones(source, candidates)
+        lid_by_phone = lids_for_phones(source, known)
+    records: list[tuple[str, str, str]] = []
+    matched = 0
+    for name, phones in cards:
+        found = False
+        for tel in phones:
+            options = phone_candidates(tel)
+            hits = [phone for phone in options if phone in known] or options[:1]
+            found = found or any(phone in known for phone in hits)
+            for phone in hits:
+                records.append((f"{phone}@s.whatsapp.net", name, "vcf"))
+                records.extend((lid, name, "vcf") for lid in lid_by_phone.get(phone, []))
+        matched += found
     with viewer(settings) as db:
-        db.executemany("INSERT INTO imported_contacts(jid,name) VALUES(?,?) ON CONFLICT(jid) DO UPDATE SET name=excluded.name", records)
-    return {"ok": True, "imported": len(records) // 2}
+        db.executemany("""INSERT INTO imported_contacts(jid,name,source) VALUES(?,?,?)
+            ON CONFLICT(jid) DO UPDATE SET name=excluded.name,source=excluded.source""", records)
+    return {"ok": True, "imported": len(cards), "matched": matched}
+
+
+def known_phones(source, phones) -> set[str]:
+    """Phones (digits) that exist as @s.whatsapp.net JIDs in the backup."""
+    values = sorted(phones)
+    found: set[str] = set()
+    for start in range(0, len(values), 700):
+        jids = [f"{phone}@s.whatsapp.net" for phone in values[start:start + 700]]
+        marks = ",".join("?" for _ in jids)
+        for row in source.execute(f"SELECT raw_string FROM jid WHERE raw_string IN ({marks})", jids):
+            found.add(str(row["raw_string"]).split("@", 1)[0])
+    return found
+
+
+def lids_for_phones(source, phones) -> dict[str, list[str]]:
+    values = sorted(phones)
+    lid_by_phone: dict[str, list[str]] = {}
+    for start in range(0, len(values), 700):
+        jids = [f"{phone}@s.whatsapp.net" for phone in values[start:start + 700]]
+        marks = ",".join("?" for _ in jids)
+        sql = f"""SELECT phone.raw_string phone_jid,lid.raw_string lid_jid
+            FROM jid phone JOIN jid_map jm ON jm.jid_row_id=phone._id
+            JOIN jid lid ON lid._id=jm.lid_row_id WHERE phone.raw_string IN ({marks})"""
+        for row in source.execute(sql, jids):
+            lid_by_phone.setdefault(str(row["phone_jid"]).split("@", 1)[0], []).append(str(row["lid_jid"]))
+    return lid_by_phone
 
 
 @app.post("/api/import-contacts-csv")
