@@ -1,4 +1,4 @@
-# WhatsApp Mon
+# Arquivador WhatsApp
 
 Copyright (C) 2026 WhatsApp Mon contributors
 
